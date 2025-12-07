@@ -1,28 +1,35 @@
 import React, { useState, useEffect } from 'react';
-import { MapPin, TrendingUp, Shield, DollarSign, Satellite, CloudRain, AlertCircle, CheckCircle, XCircle, Loader, Download, BarChart3 } from 'lucide-react';
-import MapSelector from "./mapselector";
+import { MapPin, TrendingUp, Shield, DollarSign, Satellite, CloudRain, AlertCircle, CheckCircle, XCircle, Loader, Download, BarChart3, Droplets, Wind, Thermometer } from 'lucide-react';
+import MapSelector from './mapselector';
+
 const AgriInsure = () => {
   const [step, setStep] = useState('service');
   const [service, setService] = useState('');
   const [farmLocation, setFarmLocation] = useState(null);
-  const [mapCenter, setMapCenter] = useState([28.6139, 77.2090]); // Delhi
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
-  const [latInput, setLatInput] = useState("");
-  const [lngInput, setLngInput] = useState("");
 
   const [farmerDetails, setFarmerDetails] = useState({
     name: '',
     farm_size: '',
     crop_type: '',
-    season: ''
+    season: '',
+    irrigation_access: '0.5',
+    previous_claims: '0',
+    farming_experience: '5',
+    historical_yield: '',
   });
 
-  // Backend API base URL - update this based on your deployment
+  const [claimDetails, setClaimDetails] = useState({
+    claimed_loss: '',
+    loss_type: '',
+    incident_date: '',
+    description: ''
+  });
+
   const API_BASE_URL = 'http://localhost:8000';
 
-  // Real API calls to backend
   const fetchFromBackend = async (endpoint, data = null, method = 'POST') => {
     try {
       const options = {
@@ -51,14 +58,26 @@ const AgriInsure = () => {
   };
 
   const processAnalysis = async () => {
-    if (!farmLocation) return;
+    if (!farmLocation) {
+      setError("Please set farm location");
+      return;
+    }
+    
+    if (!farmerDetails.name || !farmerDetails.farm_size || !farmerDetails.crop_type || !farmerDetails.season) {
+      setError("Please fill in all required farmer details");
+      return;
+    }
+
+    if (service === 'claim' && !claimDetails.claimed_loss) {
+      setError("Please enter claimed loss percentage for claim verification");
+      return;
+    }
     
     setLoading(true);
     setResult(null);
     setError(null);
 
     try {
-      // Prepare the analysis request
       const analysisRequest = {
         service_type: service,
         location: {
@@ -66,17 +85,20 @@ const AgriInsure = () => {
           longitude: farmLocation.lng
         },
         farmer_details: {
-          name: farmerDetails.name || 'Unknown Farmer',
+          name: farmerDetails.name,
           farm_size: parseFloat(farmerDetails.farm_size) || 10.0,
-          crop_type: farmerDetails.crop_type || 'wheat',
-          season: farmerDetails.season || 'kharif'
+          crop_type: farmerDetails.crop_type,
+          season: farmerDetails.season,
+          irrigation_access: parseFloat(farmerDetails.irrigation_access) || 0.5,
+          previous_claims: parseInt(farmerDetails.previous_claims) || 0,
+          farming_experience: parseInt(farmerDetails.farming_experience) || 5,
+          historical_yield: parseFloat(farmerDetails.historical_yield) || null
         },
-        claimed_loss: service === 'claim' ? 60.0 : null
+        claimed_loss: service === 'claim' ? parseFloat(claimDetails.claimed_loss) : null
       };
 
       console.log('Sending analysis request:', analysisRequest);
 
-      // Call the comprehensive analysis endpoint
       const response = await fetchFromBackend('/api/analyze', analysisRequest);
 
       console.log('Analysis response:', response);
@@ -84,7 +106,6 @@ const AgriInsure = () => {
       if (response.success) {
         const analysisResult = response.result;
         
-        // Transform backend response to match frontend expectations
         const transformedResult = {
           type: service,
           satelliteData: analysisResult.satellite_data,
@@ -93,33 +114,40 @@ const AgriInsure = () => {
           regionalRisk: analysisResult.regional_risk,
           farmScore: analysisResult.farm_score,
           
-          // Extract NDVI data for display
           ndviData: {
             ndvi: analysisResult.satellite_data.latest_ndvi || 0.5,
-            evi: analysisResult.satellite_data.latest_ndvi * 0.85 || 0.425, // Approximate
-            ndwi: analysisResult.satellite_data.latest_ndvi * 0.6 || 0.3, // Approximate
+            evi: analysisResult.satellite_data.latest_ndvi * 0.85 || 0.425,
+            ndwi: analysisResult.satellite_data.latest_ndvi * 0.6 || 0.3,
             trend: analysisResult.satellite_data.trend || 'stable',
             historicalData: (analysisResult.satellite_data.ndvi_time_series || []).map((item, idx) => ({
               month: idx + 1,
               value: item.mean_ndvi || 0.5
-            })).slice(-12) // Last 12 data points
+            })).slice(-12)
           },
 
-          // Format weather data
           weatherDataFormatted: {
             temperature: analysisResult.weather_data.temperature || 25,
             rainfall: analysisResult.weather_data.rainfall_7d || 100,
             humidity: analysisResult.weather_data.humidity || 60,
             soilMoisture: analysisResult.weather_data.soil_moisture || 50,
+            windSpeed: analysisResult.weather_data.wind_speed || 5,
             riskFactors: analysisResult.weather_data.risk_factors || {
               drought: 0.2,
               flood: 0.1,
               pest: 0.15
             }
+          },
+
+          soilDataFormatted: {
+            ph: analysisResult.soil_data.ph || 6.5,
+            organicCarbon: analysisResult.soil_data.organic_carbon || 18,
+            clayContent: analysisResult.soil_data.clay_content || 25,
+            sandContent: analysisResult.soil_data.sand_content || 40,
+            soilQuality: analysisResult.soil_data.soil_quality_score || 65,
+            climateZone: analysisResult.soil_data.climate_zone || 'temperate'
           }
         };
 
-        // Add service-specific data
         if (service === 'lending') {
           transformedResult.approved = analysisResult.approved;
           transformedResult.probability = analysisResult.approval_probability;
@@ -131,6 +159,8 @@ const AgriInsure = () => {
           transformedResult.fraudScore = (analysisResult.fraud_probability * 100).toFixed(2);
           transformedResult.claimedLoss = analysisResult.claimed_loss.toFixed(2);
           transformedResult.expectedLoss = analysisResult.expected_loss.toFixed(2);
+          transformedResult.discrepancy = analysisResult.discrepancy.toFixed(2);
+          transformedResult.weatherSupport = analysisResult.weather_support;
           transformedResult.recommendation = analysisResult.recommendation === 'valid' 
             ? 'Claim verification successful. Satellite and weather data support the claim.'
             : 'Claim shows anomalies. Manual inspection recommended.';
@@ -156,7 +186,6 @@ const AgriInsure = () => {
     }
   };
 
-  // Check backend health on mount
   useEffect(() => {
     const checkBackend = async () => {
       try {
@@ -192,7 +221,7 @@ const AgriInsure = () => {
     if (!result) return null;
 
     return (
-      <div className="bg-white rounded-xl p-8 max-w-4xl mx-auto">
+      <div className="bg-white rounded-xl p-8 max-w-6xl mx-auto">
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-2xl font-bold text-gray-800">
             {result.type === 'lending' && 'Loan Application Analysis'}
@@ -205,7 +234,6 @@ const AgriInsure = () => {
           </button>
         </div>
 
-        {/* Main Result */}
         <div className={`rounded-xl p-6 mb-6 ${
           result.type === 'lending' ? (result.approved ? 'bg-green-50 border-2 border-green-500' : 'bg-red-50 border-2 border-red-500') :
           result.type === 'claim' ? (result.valid ? 'bg-green-50 border-2 border-green-500' : 'bg-yellow-50 border-2 border-yellow-500') :
@@ -251,7 +279,7 @@ const AgriInsure = () => {
           )}
 
           {result.type === 'claim' && (
-            <div className="grid grid-cols-3 gap-4 mt-4">
+            <div className="grid grid-cols-4 gap-4 mt-4">
               <div>
                 <p className="text-sm text-gray-600">Validity Confidence</p>
                 <p className="text-2xl font-bold">{(result.probability * 100).toFixed(1)}%</p>
@@ -263,6 +291,10 @@ const AgriInsure = () => {
               <div>
                 <p className="text-sm text-gray-600">Verified Loss</p>
                 <p className="text-2xl font-bold">{result.expectedLoss}%</p>
+              </div>
+              <div>
+                <p className="text-sm text-gray-600">Discrepancy</p>
+                <p className="text-2xl font-bold text-orange-600">{result.discrepancy}%</p>
               </div>
             </div>
           )}
@@ -289,8 +321,7 @@ const AgriInsure = () => {
           )}
         </div>
 
-        {/* Satellite & Weather Data */}
-        <div className="grid md:grid-cols-2 gap-6 mb-6">
+        <div className="grid md:grid-cols-3 gap-6 mb-6">
           <div className="bg-gray-50 rounded-lg p-6">
             <h4 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
               <Satellite className="w-5 h-5 text-blue-600" />
@@ -298,27 +329,27 @@ const AgriInsure = () => {
             </h4>
             <div className="space-y-3">
               <div className="flex justify-between">
-                <span className="text-gray-600">NDVI (Vegetation Health)</span>
+                <span className="text-gray-600">NDVI</span>
                 <span className="font-bold">{result.ndviData.ndvi.toFixed(3)}</span>
               </div>
               <div className="w-full bg-gray-200 rounded-full h-2">
                 <div 
-                  className="bg-green-600 h-2 rounded-full transition-all"
+                  className="bg-green-600 h-2 rounded-full"
                   style={{width: `${result.ndviData.ndvi * 100}%`}}
                 />
               </div>
               <div className="flex justify-between">
-                <span className="text-gray-600">EVI (Enhanced Vegetation)</span>
+                <span className="text-gray-600">EVI</span>
                 <span className="font-bold">{result.ndviData.evi.toFixed(3)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-gray-600">NDWI (Water Index)</span>
+                <span className="text-gray-600">NDWI</span>
                 <span className="font-bold">{result.ndviData.ndwi.toFixed(3)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-gray-600">Health Trend</span>
+                <span className="text-gray-600">Trend</span>
                 <span className={`font-bold ${result.ndviData.trend === 'improving' ? 'text-green-600' : result.ndviData.trend === 'declining' ? 'text-orange-600' : 'text-gray-600'}`}>
-                  {result.ndviData.trend === 'improving' ? '↑ Improving' : result.ndviData.trend === 'declining' ? '↓ Declining' : '→ Stable'}
+                  {result.ndviData.trend === 'improving' ? '↑' : result.ndviData.trend === 'declining' ? '↓' : '→'}
                 </span>
               </div>
             </div>
@@ -327,47 +358,70 @@ const AgriInsure = () => {
           <div className="bg-gray-50 rounded-lg p-6">
             <h4 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
               <CloudRain className="w-5 h-5 text-blue-600" />
-              Weather & Risk Factors
+              Weather
             </h4>
             <div className="space-y-3">
               <div className="flex justify-between">
-                <span className="text-gray-600">Temperature</span>
+                <span className="text-gray-600">Temp</span>
                 <span className="font-bold">{result.weatherDataFormatted.temperature.toFixed(1)}°C</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-gray-600">Rainfall (7 days)</span>
+                <span className="text-gray-600">Rainfall</span>
                 <span className="font-bold">{result.weatherDataFormatted.rainfall.toFixed(0)} mm</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-600">Humidity</span>
                 <span className="font-bold">{result.weatherDataFormatted.humidity.toFixed(0)}%</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-600">Soil Moisture</span>
-                <span className="font-bold">{result.weatherDataFormatted.soilMoisture ? result.weatherDataFormatted.soilMoisture.toFixed(0) + '%' : 'N/A'}</span>
-              </div>
-              <div className="pt-2 border-t">
-                <p className="text-sm text-gray-600 mb-2">Risk Factors:</p>
-                <div className="space-y-1 text-sm">
-                  <div className="flex justify-between">
-                    <span>Drought Risk</span>
-                    <span className="font-semibold">{(result.weatherDataFormatted.riskFactors.drought * 100).toFixed(0)}%</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Flood Risk</span>
-                    <span className="font-semibold">{(result.weatherDataFormatted.riskFactors.flood * 100).toFixed(0)}%</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Pest Risk</span>
-                    <span className="font-semibold">{(result.weatherDataFormatted.riskFactors.pest * 100).toFixed(0)}%</span>
-                  </div>
+              <div className="pt-2 border-t text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span>Drought</span>
+                  <span className="font-semibold">{(result.weatherDataFormatted.riskFactors.drought * 100).toFixed(0)}%</span>
                 </div>
+                <div className="flex justify-between">
+                  <span>Flood</span>
+                  <span className="font-semibold">{(result.weatherDataFormatted.riskFactors.flood * 100).toFixed(0)}%</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Pest</span>
+                  <span className="font-semibold">{(result.weatherDataFormatted.riskFactors.pest * 100).toFixed(0)}%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-gray-50 rounded-lg p-6">
+            <h4 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
+              <MapPin className="w-5 h-5 text-amber-600" />
+              Soil
+            </h4>
+            <div className="space-y-3">
+              <div className="flex justify-between">
+                <span className="text-gray-600">Quality</span>
+                <span className="font-bold">{result.soilDataFormatted.soilQuality.toFixed(0)}/100</span>
+              </div>
+              <div className="w-full bg-gray-200 rounded-full h-2">
+                <div 
+                  className="bg-amber-600 h-2 rounded-full"
+                  style={{width: `${result.soilDataFormatted.soilQuality}%`}}
+                />
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">pH</span>
+                <span className="font-bold">{result.soilDataFormatted.ph.toFixed(1)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Organic C</span>
+                <span className="font-bold">{result.soilDataFormatted.organicCarbon.toFixed(1)} g/kg</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Zone</span>
+                <span className="font-bold capitalize">{result.soilDataFormatted.climateZone}</span>
               </div>
             </div>
           </div>
         </div>
 
-        {/* NDVI Trend Chart */}
         {result.ndviData.historicalData && result.ndviData.historicalData.length > 0 && (
           <div className="bg-gray-50 rounded-lg p-6 mb-6">
             <h4 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
@@ -378,12 +432,12 @@ const AgriInsure = () => {
               {result.ndviData.historicalData.map((data, i) => (
                 <div key={i} className="flex-1 flex flex-col items-center">
                   <div 
-                    className="w-full bg-green-500 rounded-t transition-all hover:bg-green-600"
+                    className="w-full bg-green-500 rounded-t hover:bg-green-600 cursor-pointer"
                     style={{height: `${Math.max(data.value * 100, 5)}%`}}
                     title={`Value: ${data.value.toFixed(3)}`}
                   />
                   <span className="text-xs text-gray-500 mt-1">
-                    {i % 2 === 0 ? `W${i + 1}` : ''}
+                    {i % 2 === 0 ? `P${i + 1}` : ''}
                   </span>
                 </div>
               ))}
@@ -419,7 +473,6 @@ const AgriInsure = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-green-50 via-blue-50 to-green-50">
-      {/* Header */}
       <div className="bg-white shadow-md">
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -428,66 +481,60 @@ const AgriInsure = () => {
             </div>
             <div>
               <h1 className="text-2xl font-bold text-gray-800">AGRINSURE</h1>
-              <p className="text-xs text-gray-600">See Smarter • Lend Safer • Insure Better</p>
+              <p className="text-xs text-gray-600">AI-Powered Agricultural Intelligence</p>
             </div>
           </div>
           <div className="text-right">
-            <p className="text-sm text-gray-600">AI-Powered AgriFintech</p>
+            <p className="text-sm text-gray-600">Satellite • Weather • ML</p>
             <p className="text-xs text-gray-500">Team Hustle Hub</p>
           </div>
         </div>
       </div>
 
       <div className="max-w-7xl mx-auto px-6 py-8">
-        {/* Error Display */}
         {error && (
           <div className="mb-6 bg-red-50 border-2 border-red-500 rounded-xl p-4 flex items-start gap-3">
             <AlertCircle className="w-6 h-6 text-red-600 flex-shrink-0 mt-0.5" />
             <div>
-              <h3 className="font-bold text-red-800">Connection Error</h3>
+              <h3 className="font-bold text-red-800">Error</h3>
               <p className="text-red-700 text-sm">{error}</p>
-              <p className="text-red-600 text-xs mt-2">
-                Make sure the backend is running at {API_BASE_URL}
-              </p>
             </div>
           </div>
         )}
 
-        {/* Service Selection */}
         {step === 'service' && (
           <div className="text-center mb-8">
             <h2 className="text-4xl font-bold text-gray-800 mb-4">
               Choose Your Service
             </h2>
             <p className="text-gray-600 mb-12">
-              Select the type of analysis you need for your agricultural decision
+              AI-powered agricultural financial services
             </p>
             <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto">
               <ServiceCard
                 icon={TrendingUp}
                 title="Lending Approval"
-                description="AI-powered credit assessment using satellite imagery and farm health data"
+                description="AI credit assessment using satellite imagery and farm health data"
                 value="lending"
               />
               <ServiceCard
                 icon={Shield}
                 title="Claim Verification"
-                description="Automated fraud detection and crop loss verification with satellite validation"
+                description="Automated fraud detection with satellite validation"
                 value="claim"
               />
               <ServiceCard
                 icon={DollarSign}
                 title="Premium Pricing"
-                description="Dynamic, risk-based insurance premium calculation tailored to your farm"
+                description="Dynamic risk-based insurance premium calculation"
                 value="premium"
               />
             </div>
           </div>
         )}
 
-        {/* Details & Analysis */}
         {step === 'details' && !result && (
-          <div className="max-w-4xl mx-auto">
+          <div className="max-w-5xl mx-auto">
             <button
               onClick={() => {
                 setStep('service');
@@ -505,39 +552,43 @@ const AgriInsure = () => {
                 {service === 'premium' && 'Premium Calculation Details'}
               </h2>
               
+{/* Common Fields for All Services */}
               <div className="grid md:grid-cols-2 gap-6 mb-6">
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Farmer Name
+                    Farmer Name <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="text"
                     value={farmerDetails.name}
                     onChange={(e) => setFarmerDetails({...farmerDetails, name: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
                     placeholder="Enter farmer name"
                   />
                 </div>
+                
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Farm Size (hectares)
+                    Farm Size (hectares) <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="number"
+                    step="0.1"
                     value={farmerDetails.farm_size}
                     onChange={(e) => setFarmerDetails({...farmerDetails, farm_size: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
-                    placeholder="Enter farm size in hectares"
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                    placeholder="e.g., 10.5"
                   />
                 </div>
+                
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Crop Type
+                    Crop Type <span className="text-red-500">*</span>
                   </label>
                   <select
                     value={farmerDetails.crop_type}
                     onChange={(e) => setFarmerDetails({...farmerDetails, crop_type: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
                   >
                     <option value="">Select crop type</option>
                     <option value="wheat">Wheat</option>
@@ -545,16 +596,18 @@ const AgriInsure = () => {
                     <option value="cotton">Cotton</option>
                     <option value="sugarcane">Sugarcane</option>
                     <option value="maize">Maize</option>
+                    <option value="soybean">Soybean</option>
                   </select>
                 </div>
+                
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Season
+                    Season <span className="text-red-500">*</span>
                   </label>
                   <select
                     value={farmerDetails.season}
                     onChange={(e) => setFarmerDetails({...farmerDetails, season: e.target.value})}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
                   >
                     <option value="">Select season</option>
                     <option value="kharif">Kharif (Monsoon)</option>
@@ -562,8 +615,122 @@ const AgriInsure = () => {
                     <option value="zaid">Zaid (Summer)</option>
                   </select>
                 </div>
+
+                {/* Lending-specific fields */}
+                {service === 'lending' && (
+                  <>
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        Irrigation Access (0-1)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="1"
+                        value={farmerDetails.irrigation_access}
+                        onChange={(e) => setFarmerDetails({...farmerDetails, irrigation_access: e.target.value})}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                        placeholder="0.0 (none) to 1.0 (full)"
+                      />
+                    </div>
+                    
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        Farming Experience (years)
+                      </label>
+                      <input
+                        type="number"
+                        value={farmerDetails.farming_experience}
+                        onChange={(e) => setFarmerDetails({...farmerDetails, farming_experience: e.target.value})}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                        placeholder="e.g., 5"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {/* Claim-specific fields */}
+                {service === 'claim' && (
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-2">
+                      Previous Claims
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={farmerDetails.previous_claims}
+                      onChange={(e) => setFarmerDetails({...farmerDetails, previous_claims: e.target.value})}
+                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                      placeholder="e.g., 0"
+                    />
+                  </div>
+                )}
+
+                {/* Premium-specific fields */}
+                {service === 'premium' && (
+                  <>
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        Irrigation Access (0-1)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="1"
+                        value={farmerDetails.irrigation_access}
+                        onChange={(e) => setFarmerDetails({...farmerDetails, irrigation_access: e.target.value})}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                        placeholder="0.0 (none) to 1.0 (full)"
+                      />
+                    </div>
+                    
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        Previous Claims
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={farmerDetails.previous_claims}
+                        onChange={(e) => setFarmerDetails({...farmerDetails, previous_claims: e.target.value})}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                        placeholder="e.g., 0"
+                      />
+                    </div>
+                    
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        Farming Experience (years)
+                      </label>
+                      <input
+                        type="number"
+                        value={farmerDetails.farming_experience}
+                        onChange={(e) => setFarmerDetails({...farmerDetails, farming_experience: e.target.value})}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                        placeholder="e.g., 5"
+                      />
+                    </div>
+                    
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        Historical Yield (tons/ha)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={farmerDetails.historical_yield}
+                        onChange={(e) => setFarmerDetails({...farmerDetails, historical_yield: e.target.value})}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500"
+                        placeholder="Optional"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
             </div>
+
             <MapSelector 
               farmLocation={farmLocation}
               setFarmLocation={setFarmLocation}
@@ -577,7 +744,7 @@ const AgriInsure = () => {
               {loading ? (
                 <>
                   <Loader className="w-5 h-5 animate-spin" />
-                  Analyzing Farm Data with Real APIs...
+                  Analyzing with Real APIs...
                 </>
               ) : (
                 <>
@@ -588,27 +755,40 @@ const AgriInsure = () => {
             </button>
 
             {loading && (
-              <div className="mt-6 bg-blue-50 rounded-xl p-4 text-center">
-                <p className="text-sm text-blue-800 font-medium">
-                  Fetching data from Sentinel Hub, OpenWeatherMap, and SoilGrids...
-                </p>
-                <p className="text-xs text-blue-600 mt-2">
-                  This may take 15-30 seconds depending on satellite data availability
+              <div className="mt-6 bg-blue-50 rounded-xl p-4">
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 bg-blue-600 rounded-full animate-pulse"></div>
+                    <p className="text-sm text-blue-800">Fetching satellite NDVI data...</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 bg-blue-600 rounded-full animate-pulse"></div>
+                    <p className="text-sm text-blue-800">Retrieving weather & climate data...</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 bg-blue-600 rounded-full animate-pulse"></div>
+                    <p className="text-sm text-blue-800">Computing soil properties...</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-2 h-2 bg-blue-600 rounded-full animate-pulse"></div>
+                    <p className="text-sm text-blue-800">Running ML models...</p>
+                  </div>
+                </div>
+                <p className="text-xs text-blue-600 mt-4 text-center">
+                  This may take 20-40 seconds
                 </p>
               </div>
             )}
           </div>
         )}
 
-        {/* Results */}
         {result && <ResultCard result={result} />}
       </div>
 
-      {/* Footer */}
       <div className="bg-gray-800 text-white py-6 mt-12">
         <div className="max-w-7xl mx-auto px-6 text-center">
-          <p className="text-sm">© 2024 AgriInsure | Powered by AI, Satellite Imagery & Agricultural Data</p>
-          <p className="text-xs text-gray-400 mt-2">Team Hustle Hub | Fintech Innovation Challenge</p>
+          <p className="text-sm">© 2024 AgriInsure | AI + Satellite + Climate Data</p>
+          <p className="text-xs text-gray-400 mt-2">Team Hustle Hub</p>
         </div>
       </div>
     </div>

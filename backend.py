@@ -24,6 +24,7 @@ import asyncio
 import joblib
 import logging
 import httpx
+import uvicorn
 
 load_dotenv()
 # Logging
@@ -158,7 +159,7 @@ def _buffer_bbox_from_point(lat: float, lon: float, farm_size_ha: float = 1.0) -
     max_lon = lon + delta_lon
     return [min_lon, min_lat, max_lon, max_lat]
 
-def _date_windows(end_date: datetime, months: int = 12, window_days: int = 10):
+def _date_windows(end_date: datetime, months: int = 12, window_days: int = 30):
     """
     Return list of (start_iso, end_iso) tuples covering last `months` months with `window_days` sliding windows.
     Windows are non-overlapping and go backward from end_date.
@@ -856,5 +857,4 @@ async def shutdown_event():
 
 # If run as script
 if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("backend:app", host="0.0.0.0", port=8000, reload=True)

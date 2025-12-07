@@ -1,6 +1,7 @@
 import React from 'react';
 import { MapPin } from 'lucide-react';
 
+
 const MapSelector = ({ farmLocation, setFarmLocation }) => {
   return (
     <div className="bg-white rounded-xl p-6 mb-6">
