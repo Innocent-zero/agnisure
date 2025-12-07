@@ -14,9 +14,23 @@ Run:
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Optional, Dict, List, Any
 from datetime import datetime, timedelta
+from pathlib import Path
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import seaborn as sns
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.lib.units import inch
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.enums import TA_CENTER
+import tempfile
+import shutil
 from dotenv import load_dotenv
 import os
 import math
@@ -25,6 +39,8 @@ import joblib
 import logging
 import httpx
 import uvicorn
+
+sns.set_style("whitegrid")
 
 load_dotenv()
 # Logging
@@ -78,6 +94,11 @@ class FarmerDetails(BaseModel):
     farm_size: float  # hectares
     crop_type: str
     season: str
+    irrigation_access: Optional[float] = 0.5
+    previous_claims: Optional[int] = 0
+    farming_experience: Optional[int] = 5
+    historical_yield: Optional[float] = None
+    base_pay: Optional[float] = 5000.0  # Add this line
 
 class AnalysisRequest(BaseModel):
     service_type: str  # 'lending', 'claim', 'premium'
@@ -85,6 +106,416 @@ class AnalysisRequest(BaseModel):
     farmer_details: FarmerDetails
     claimed_loss: Optional[float] = None  # For claim verification
 
+class ReportGenerator:
+    """Generate PDF reports with visualizations"""
+    
+    def __init__(self):
+        self.styles = getSampleStyleSheet()
+        self.title_style = ParagraphStyle(
+            'CustomTitle',
+            parent=self.styles['Heading1'],
+            fontSize=24,
+            textColor=colors.HexColor('#059669'),
+            spaceAfter=30,
+            alignment=TA_CENTER
+        )
+        self.colors = {
+            'primary': '#059669',
+            'success': '#10B981',
+            'warning': '#F59E0B',
+            'danger': '#EF4444',
+            'info': '#3B82F6'
+        }
+    
+    def generate_ndvi_chart(self, historical_data: list, save_path: str):
+        """Generate NDVI time series chart"""
+        try:
+            fig, ax = plt.subplots(figsize=(10, 4))
+            
+            if historical_data and len(historical_data) > 0:
+                months = [i+1 for i in range(len(historical_data))]
+                ndvi_values = [d.get('value', d.get('mean_ndvi', 0.5)) for d in historical_data]
+                
+                ax.plot(months, ndvi_values, marker='o', linewidth=2, 
+                        color=self.colors['primary'], label='NDVI')
+                ax.fill_between(months, ndvi_values, alpha=0.3, 
+                                color=self.colors['primary'])
+                
+                ax.axhline(y=0.6, color=self.colors['success'], 
+                          linestyle='--', label='Healthy (>0.6)', alpha=0.5)
+                ax.axhline(y=0.3, color=self.colors['warning'], 
+                          linestyle='--', label='At Risk (<0.3)', alpha=0.5)
+            
+            ax.set_xlabel('Time Period', fontsize=11)
+            ax.set_ylabel('NDVI Value', fontsize=11)
+            ax.set_title('NDVI Historical Trend', fontsize=13, fontweight='bold')
+            ax.legend(fontsize=9)
+            ax.grid(True, alpha=0.3)
+            ax.set_ylim(0, 1)
+            
+            plt.tight_layout()
+            plt.savefig(save_path, dpi=150, bbox_inches='tight')
+            plt.close()
+            return True
+        except Exception as e:
+            logger.exception(f"Error generating NDVI chart: {e}")
+            plt.close()
+            return False
+    
+    def generate_risk_chart(self, risk_factors: dict, save_path: str):
+        """Generate risk breakdown chart"""
+        try:
+            fig, ax = plt.subplots(figsize=(8, 4))
+            
+            factors = list(risk_factors.keys())
+            values = [risk_factors[f] * 100 for f in factors]
+            
+            colors_map = [
+                self.colors['danger'] if v > 50 else 
+                self.colors['warning'] if v > 30 else 
+                self.colors['success'] 
+                for v in values
+            ]
+            
+            bars = ax.barh(factors, values, color=colors_map)
+            
+            for i, (bar, val) in enumerate(zip(bars, values)):
+                ax.text(val + 2, i, f'{val:.1f}%', va='center', fontweight='bold', fontsize=10)
+            
+            ax.set_xlabel('Risk Level (%)', fontsize=11)
+            ax.set_title('Risk Factor Analysis', fontsize=13, fontweight='bold')
+            ax.set_xlim(0, 100)
+            
+            plt.tight_layout()
+            plt.savefig(save_path, dpi=150, bbox_inches='tight')
+            plt.close()
+            return True
+        except Exception as e:
+            logger.exception(f"Error generating risk chart: {e}")
+            plt.close()
+            return False
+    
+    def generate_indices_chart(self, indices: dict, save_path: str):
+        """Generate vegetation indices chart"""
+        try:
+            fig, ax = plt.subplots(figsize=(8, 4))
+            
+            index_names = list(indices.keys())
+            values = list(indices.values())
+            
+            colors_list = [self.colors['primary'], self.colors['success'], 
+                          self.colors['info'], self.colors['warning']]
+            
+            bars = ax.bar(index_names, values, color=colors_list[:len(index_names)], 
+                         edgecolor='black', linewidth=1.5)
+            
+            for bar, val in zip(bars, values):
+                height = bar.get_height()
+                ax.text(bar.get_x() + bar.get_width()/2., height + 0.02,
+                       f'{val:.3f}', ha='center', va='bottom', fontweight='bold', fontsize=10)
+            
+            ax.set_ylabel('Index Value', fontsize=11)
+            ax.set_title('Vegetation Health Indices', fontsize=13, fontweight='bold')
+            ax.set_ylim(0, 1)
+            ax.grid(axis='y', alpha=0.3)
+            
+            plt.tight_layout()
+            plt.savefig(save_path, dpi=150, bbox_inches='tight')
+            plt.close()
+            return True
+        except Exception as e:
+            logger.exception(f"Error generating indices chart: {e}")
+            plt.close()
+            return False
+    
+    def generate_pdf_report(self, result_data: dict, output_path: str):
+        """Generate complete PDF report"""
+        try:
+            doc = SimpleDocTemplate(output_path, pagesize=A4, 
+                                   rightMargin=0.75*inch, leftMargin=0.75*inch,
+                                   topMargin=0.75*inch, bottomMargin=0.75*inch)
+            story = []
+            
+            # Title
+            title = Paragraph("AgriInsure Farm Analysis Report", self.title_style)
+            story.append(title)
+            story.append(Spacer(1, 0.2*inch))
+            
+            # Metadata
+            result = result_data.get('result', {})
+            farmer = result_data.get('farmer_details', {})
+            location = result_data.get('location', {})
+            
+            # Safe get with defaults
+            lat = location.get('lat') if isinstance(location, dict) else 'N/A'
+            lng = location.get('lng') if isinstance(location, dict) else 'N/A'
+            
+            metadata = [
+                ["Report ID:", f"RPT_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}"],
+                ["Generated:", datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')],
+                ["Service Type:", str(result_data.get('service_type', 'N/A')).upper()],
+                ["Farmer Name:", str(farmer.get('name', 'N/A'))],
+                ["Farm Size:", f"{farmer.get('farm_size', 'N/A')} hectares"],
+                ["Crop Type:", str(farmer.get('crop_type', 'N/A')).capitalize()],
+                ["Location:", f"Lat: {lat}, Lon: {lng}"]
+            ]
+            
+            metadata_table = Table(metadata, colWidths=[2*inch, 4.5*inch])
+            metadata_table.setStyle(TableStyle([
+                ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+                ('FONTSIZE', (0, 0), (-1, -1), 10),
+                ('TEXTCOLOR', (0, 0), (0, -1), colors.grey),
+                ('ALIGN', (0, 0), (0, -1), 'RIGHT'),
+                ('ALIGN', (1, 0), (1, -1), 'LEFT'),
+                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ]))
+            story.append(metadata_table)
+            story.append(Spacer(1, 0.3*inch))
+            
+            # Service-specific sections
+            service_type = result_data.get('service_type')
+            
+            if service_type == 'lending':
+                story.extend(self._lending_section(result))
+            elif service_type == 'claim':
+                story.extend(self._claim_section(result))
+            elif service_type == 'premium':
+                story.extend(self._premium_section(result))
+            
+            # Add visualizations
+            story.append(Spacer(1, 0.3*inch))
+            story.extend(self._add_visualizations(result))
+            
+            # Build PDF
+            doc.build(story)
+            logger.info(f"PDF built successfully: {output_path}")
+            return output_path
+        except Exception as e:
+            logger.exception(f"Error building PDF: {e}")
+            raise
+    
+    def _lending_section(self, result: dict) -> list:
+        elements = []
+        
+        try:
+            decision_style = ParagraphStyle(
+                'Decision',
+                parent=self.styles['Heading2'],
+                fontSize=18,
+                textColor=colors.green if result.get('approved') else colors.red,
+                spaceAfter=20,
+                alignment=TA_CENTER
+            )
+            
+            decision = Paragraph(
+                "✓ LOAN APPROVED" if result.get('approved') else "⚠ REQUIRES REVIEW",
+                decision_style
+            )
+            elements.append(decision)
+            elements.append(Spacer(1, 0.2*inch))
+            
+            credit_score = float(result.get('credit_score', 0))
+            farm_score = float(result.get('farm_score', 0))
+            approval_prob = float(result.get('approval_probability', 0))
+            
+            scores_data = [
+                ["Metric", "Value", "Assessment"],
+                ["Credit Score", f"{credit_score:.2f}", 
+                 "Excellent" if credit_score > 70 else "Good"],
+                ["Farm Health Score", f"{farm_score:.2f}", 
+                 "Excellent" if farm_score > 70 else "Good"],
+                ["Approval Probability", f"{approval_prob*100:.1f}%",
+                 "High" if approval_prob > 0.7 else "Moderate"]
+            ]
+            
+            scores_table = Table(scores_data, colWidths=[2.5*inch, 1.5*inch, 1.5*inch])
+            scores_table.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#059669')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, 0), 11),
+                ('BOTTOMPADDING', (0, 0), (-1, 0), 10),
+                ('TOPPADDING', (0, 0), (-1, 0), 10),
+                ('GRID', (0, 0), (-1, -1), 1, colors.grey),
+                ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.lightgrey]),
+            ]))
+            elements.append(scores_table)
+        except Exception as e:
+            logger.exception(f"Error in lending section: {e}")
+        
+        return elements
+    
+    def _claim_section(self, result: dict) -> list:
+        elements = []
+        
+        try:
+            decision_style = ParagraphStyle(
+                'Decision',
+                parent=self.styles['Heading2'],
+                fontSize=18,
+                textColor=colors.green if result.get('valid') else colors.orange,
+                spaceAfter=20,
+                alignment=TA_CENTER
+            )
+            
+            decision = Paragraph(
+                "✓ CLAIM VERIFIED" if result.get('valid') else "⚠ REQUIRES INSPECTION",
+                decision_style
+            )
+            elements.append(decision)
+            elements.append(Spacer(1, 0.2*inch))
+            
+            claimed_loss = float(result.get('claimedLoss', result.get('claimed_loss', 0)))
+            expected_loss = float(result.get('expectedLoss', result.get('expected_loss', 0)))
+            discrepancy = float(result.get('discrepancy', 0))
+            fraud_score = float(result.get('fraudScore', result.get('fraud_probability', 0)))
+            probability = float(result.get('probability', 0))
+            
+            claim_data = [
+                ["Metric", "Value"],
+                ["Claimed Loss", f"{claimed_loss:.2f}%"],
+                ["Verified Loss", f"{expected_loss:.2f}%"],
+                ["Discrepancy", f"{discrepancy:.2f}%"],
+                ["Fraud Score", f"{fraud_score:.2f}%"],
+                ["Validity Confidence", f"{probability*100:.1f}%"]
+            ]
+            
+            claim_table = Table(claim_data, colWidths=[3*inch, 2.5*inch])
+            claim_table.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#059669')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, 0), 11),
+                ('GRID', (0, 0), (-1, -1), 1, colors.grey),
+                ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.lightgrey]),
+                ('TOPPADDING', (0, 0), (-1, -1), 8),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+            ]))
+            elements.append(claim_table)
+        except Exception as e:
+            logger.exception(f"Error in claim section: {e}")
+        
+        return elements
+    
+    def _premium_section(self, result: dict) -> list:
+        elements = []
+        
+        try:
+            premium_style = ParagraphStyle(
+                'Premium',
+                parent=self.styles['Heading2'],
+                fontSize=20,
+                textColor=colors.HexColor('#059669'),
+                spaceAfter=20,
+                alignment=TA_CENTER
+            )
+            
+            final_premium = float(result.get('finalPremium', result.get('final_premium', 0)))
+            
+            premium = Paragraph(
+                f"Annual Premium: ₹{final_premium:.2f}",
+                premium_style
+            )
+            elements.append(premium)
+            elements.append(Spacer(1, 0.2*inch))
+            
+            base_premium = float(result.get('basePremium', result.get('base_premium', 0)))
+            risk_adj = float(result.get('riskAdjustment', result.get('risk_adjustment', 0)))
+            discount = float(result.get('discount', 0))
+            
+            breakdown_data = [
+                ["Component", "Value"],
+                ["Base Premium", f"₹{base_premium:.2f}"],
+                ["Risk Adjustment", f"+{risk_adj:.2f}%"],
+                ["Discount Applied", f"-{discount:.0f}%"],
+                ["Final Premium", f"₹{final_premium:.2f}"]
+            ]
+            
+            breakdown_table = Table(breakdown_data, colWidths=[3*inch, 2.5*inch])
+            breakdown_table.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#059669')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, 0), 11),
+                ('GRID', (0, 0), (-1, -1), 1, colors.grey),
+                ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.lightgrey]),
+                ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#E8F5E9')),
+                ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                ('TOPPADDING', (0, 0), (-1, -1), 8),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+            ]))
+            elements.append(breakdown_table)
+        except Exception as e:
+            logger.exception(f"Error in premium section: {e}")
+        
+        return elements
+    
+    def _add_visualizations(self, result: dict) -> list:
+        elements = []
+        
+        try:
+            # Section header
+            header_style = ParagraphStyle(
+                'SectionHeader',
+                parent=self.styles['Heading2'],
+                fontSize=16,
+                textColor=colors.HexColor('#059669'),
+                spaceAfter=15,
+                spaceBefore=10
+            )
+            
+            header = Paragraph("Data Visualizations", header_style)
+            elements.append(header)
+            
+            # Create temporary directory for charts
+            temp_dir = tempfile.mkdtemp()
+            logger.info(f"Created temp dir for charts: {temp_dir}")
+            
+            # NDVI Time Series
+            ndvi_data = result.get('ndviData', result.get('satellite_data', {}))
+            historical = ndvi_data.get('historicalData', ndvi_data.get('ndvi_time_series', []))
+            
+            if historical and len(historical) > 0:
+                ndvi_path = f"{temp_dir}/ndvi_chart.png"
+                if self.generate_ndvi_chart(historical, ndvi_path):
+                    if Path(ndvi_path).exists():
+                        elements.append(RLImage(ndvi_path, width=5.5*inch, height=2.2*inch))
+                        elements.append(Spacer(1, 0.2*inch))
+            
+            # Risk Factors
+            weather_data = result.get('weatherDataFormatted', result.get('weather_data', {}))
+            risk_factors = weather_data.get('riskFactors', weather_data.get('risk_factors', {}))
+            
+            if risk_factors:
+                risk_path = f"{temp_dir}/risk_chart.png"
+                if self.generate_risk_chart(risk_factors, risk_path):
+                    if Path(risk_path).exists():
+                        elements.append(RLImage(risk_path, width=5*inch, height=2*inch))
+                        elements.append(Spacer(1, 0.2*inch))
+            
+            # Vegetation Indices
+            if ndvi_data:
+                indices = {
+                    'NDVI': float(ndvi_data.get('ndvi', ndvi_data.get('latest_ndvi', 0.5))),
+                    'EVI': float(ndvi_data.get('evi', 0.4)),
+                    'NDWI': float(ndvi_data.get('ndwi', 0.3))
+                }
+                indices_path = f"{temp_dir}/indices_chart.png"
+                if self.generate_indices_chart(indices, indices_path):
+                    if Path(indices_path).exists():
+                        elements.append(RLImage(indices_path, width=5*inch, height=2*inch))
+        
+        except Exception as e:
+            logger.exception(f"Error adding visualizations: {e}")
+        
+        return elements
+
+    
 # ---------- Model loading (optional) ----------
 MODELS = {}
 
@@ -105,7 +536,7 @@ def load_models():
 @app.on_event("startup")
 async def startup_event():
     load_models()
-
+    Path("reports").mkdir(exist_ok=True)
 # ---------- Utility functions ----------
 async def _get_sentinel_token() -> str:
     """
@@ -731,6 +1162,58 @@ async def calculate_farm_score(satellite_data: Dict, weather_data: Dict, farmer_
         logger.exception("calculate_farm_score")
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/generate_report")
+async def generate_report(report_data: Dict):
+    """Generate PDF report with visualizations"""
+    try:
+        # Create reports directory
+        reports_dir = Path("reports")
+        reports_dir.mkdir(exist_ok=True)
+        
+        # Generate unique filename
+        report_id = f"RPT_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}"
+        output_path = reports_dir / f"{report_id}.pdf"
+        
+        logger.info(f"Generating PDF report: {report_id}")
+        logger.info(f"Report data service type: {report_data.get('service_type')}")
+        logger.info(f"Report data has result: {'result' in report_data}")
+        
+        # Generate PDF
+        generator = ReportGenerator()
+        generator.generate_pdf_report(report_data, str(output_path))
+        
+        logger.info(f"PDF generated successfully at: {output_path}")
+        
+        return {
+            "success": True,
+            "message": "Report generated successfully",
+            "report_id": report_id,
+            "download_url": f"/api/download_report/{report_id}"
+        }
+    except Exception as e:
+        logger.exception(f"Error generating report: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate report: {str(e)}")
+    
+@app.get("/api/download_report/{report_id}")
+async def download_report(report_id: str):
+    """Download generated PDF report"""
+    try:
+        report_path = Path("reports") / f"{report_id}.pdf"
+        
+        if not report_path.exists():
+            raise HTTPException(status_code=404, detail="Report not found")
+        
+        return FileResponse(
+            path=str(report_path),
+            filename=f"{report_id}.pdf",
+            media_type="application/pdf"
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Error downloading report")
+        raise HTTPException(status_code=500, detail=str(e))
+    
 @app.post("/api/detect_fraud")
 async def detect_fraud(satellite_data: Dict, weather_data: Dict, claimed_loss: float):
     """Detect fraudulent claims using NDVI drop and weather support"""
@@ -815,7 +1298,7 @@ async def analyze_farm(request: AnalysisRequest):
             fraud_result = await detect_fraud(satellite_data, weather_data, claimed_loss)
             result.update(fraud_result)
         elif request.service_type == "premium":
-            base_premium = 5000.0
+            base_premium = request.farmer_details.base_pay
             risk_adjustment = (rpi * 0.6 + (1 - fps / 100.0) * 0.4)
             premium = base_premium * (1 + risk_adjustment)
             discount = 15 if fps > 70 else (10 if fps > 60 else 0)
@@ -834,20 +1317,6 @@ async def analyze_farm(request: AnalysisRequest):
         raise
     except Exception as e:
         logger.exception("analyze error")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/generate_report")
-async def generate_report(analysis_result: Dict):
-    """Generate PDF report from analysis results (placeholder)"""
-    try:
-        return {
-            "success": True,
-            "message": "Report generated successfully (placeholder)",
-            "report_id": f"RPT_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}",
-            "download_url": "/api/download_report/sample"
-        }
-    except Exception as e:
-        logger.exception("generate_report error")
         raise HTTPException(status_code=500, detail=str(e))
 
 # Graceful shutdown
